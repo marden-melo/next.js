@@ -606,6 +606,14 @@ export async function startServer(
             // Closing Node's server at the same time would refuse Switchyard's
             // new connections to Node and turn those requests into 502s.
             await publicServer?.close()
+
+            // `server.close()` only closes the connections that are idle right
+            // now. Ask clients that keep reusing theirs, such as a proxy, to
+            // stop, or the server would never finish closing.
+            server.prependListener('request', (_req, res) => {
+              res.setHeader('Connection', 'close')
+            })
+
             await new Promise<void>((res) => {
               server.close((err) => {
                 if (err) console.error(err)

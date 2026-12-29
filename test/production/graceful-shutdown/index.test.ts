@@ -14,6 +14,7 @@ import glob from 'glob'
 import stripAnsi from 'strip-ansi'
 import { LONG_RUNNING_MS } from './src/pages/api/long-running'
 import { once } from 'events'
+import http from 'http'
 
 const LOCAL_PORT_REGEX = /- Local:\s+https?:\/\/(?:\[[^\]]+\]|[^:\s]+):(\d+)/
 
@@ -303,6 +304,38 @@ function runTests(dev = false) {
 
       expect(await appKilledPromise).toEqual([0, null])
       expect(app.exitCode).toBe(0)
+    })
+
+    it('should exit when a client keeps reusing its connection', async () => {
+      const appKilledPromise = once(app, 'exit')
+      const agent = new http.Agent({ keepAlive: true, maxSockets: 1 })
+      const request = (pathname: string) =>
+        new Promise<number | undefined>((resolve, reject) => {
+          http
+            .get({ port: appPort, path: pathname, agent }, (res) => {
+              res.resume()
+              res.on('end', () => resolve(res.statusCode))
+            })
+            .on('error', reject)
+        })
+
+      // Warm-up request so the server has registered its SIGTERM handler.
+      expect(await request('/api/fast')).toBe(200)
+
+      const statusCodes: Array<number | undefined> = []
+      const client = (async () => {
+        while (app.exitCode === null) {
+          statusCodes.push(await request('/api/long-running'))
+        }
+      })().catch((err) => err)
+
+      await waitFor(100)
+      process.kill(app.pid!, 'SIGTERM')
+
+      expect(await appKilledPromise).toEqual([143, null])
+      // Only a new connection is refused, no request is cut off.
+      expect((await client)?.code).toBe('ECONNREFUSED')
+      expect(new Set(statusCodes)).toEqual(new Set([200]))
     })
 
     describe('should not accept new requests during shutdown cleanup', () => {
